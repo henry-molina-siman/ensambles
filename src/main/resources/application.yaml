@@ -1,3 +1,134 @@
+# ============================================================
+# Módulo de Integración de Servicios de Ensamble
+# Configuración base — Spring Boot
+# ============================================================
+# Principio: ninguna versión de Oracle ni credencial de UnoGroup
+# está hardcodeada. Todo viene de configuración externa
+# (variables de entorno / vault), con defaults seguros para
+# desarrollo local en modo stub.
+# ============================================================
+
 spring:
   application:
     name: ensambles
+
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local-stub}
+
+  datasource:
+    url: ${DB_URL:jdbc:h2:mem:ensambledb;MODE=Oracle}
+    username: ${DB_USERNAME:sa}
+    password: ${DB_PASSWORD:}
+    driver-class-name: ${DB_DRIVER:org.h2.Driver}
+
+  jpa:
+    # No se fija dialect específico de versión de Oracle (ej. Oracle12cDialect
+    # vs OracleDialect de Hibernate 6+) — se resuelve por perfil, no aquí.
+    hibernate:
+      ddl-auto: validate   # el DDL real vive en db/oracle-ddl-modulo-integracion.sql, no en Hibernate auto-generate
+    show-sql: false
+
+  sql:
+    init:
+      platform: h2   # solo aplica schema-h2.sql cuando el datasource activo es H2 (perfil local-stub)
+
+# ----------------------------------------------------------
+# Configuración propia del módulo — todo externalizable
+# ----------------------------------------------------------
+ensamble:
+
+  adapter:
+    # Selector explícito de implementación del adapter.
+    # 'stub'  → genera JSON y lo guarda/loguea localmente, no llama a ningún sistema externo
+    # 'real'  → llama de verdad a Solution One (requiere credenciales completas abajo)
+    modo: ${ADAPTER_MODO:stub}
+
+    solutionone:
+      base-url: ${SOLUTIONONE_BASE_URL:https://data.solution1.us}
+      token-path: ${SOLUTIONONE_TOKEN_PATH:/api/v2/user/token}
+      upload-path: ${SOLUTIONONE_UPLOAD_PATH:/api/v2/user/files/upload}
+      # Basic Auth — nunca hardcodear; vacíos por defecto para forzar
+      # configuración explícita antes de poder usar modo=real
+      usuario: ${SOLUTIONONE_USUARIO:}
+      password: ${SOLUTIONONE_PASSWORD:}
+      # ⚠ TODO confirmar con UnoGroup: estructura real de carpetas
+      # (asm/{fecha}/ vs /siman/create|update/) — ver hallazgos PTI-IRRIS-16
+      ruta-base: ${SOLUTIONONE_RUTA_BASE:asm}
+      # Política de reintentos (ya documentada en el instructivo, sección 11.2)
+      reintentos:
+        max-intentos: ${SOLUTIONONE_MAX_INTENTOS:5}
+        backoff-inicial-ms: ${SOLUTIONONE_BACKOFF_MS:1000}
+        backoff-multiplicador: 2
+
+    # Carpeta local donde el adapter en modo stub escribe los archivos
+    # JSON generados, simulando lo que subiría a Solution One.
+    stub:
+      directorio-salida: ${ADAPTER_STUB_DIR:./stub-output/solutionone}
+
+  origenes:
+    wms:
+      # Mecanismo de publicación de eventos aún sin confirmar
+      # (Infor ION saliente / polling / bus interno + adaptador).
+      # Se deja como selector para no comprometer una arquitectura
+      # de entrada específica antes de tener la respuesta.
+      mecanismo: ${WMS_MECANISMO:pendiente-confirmar}
+      # Solo aplica si mecanismo=polling
+      polling:
+        habilitado: ${WMS_POLLING_HABILITADO:false}
+        intervalo-segundos: ${WMS_POLLING_INTERVALO:60}
+
+    guias:
+      auth:
+        tipo: ${GUIAS_AUTH_TIPO:api-key}
+        api-key: ${GUIAS_API_KEY:}
+
+---
+# ============================================================
+# Perfil: local-stub (default)
+# Sin Oracle real, sin UnoGroup real. Para desarrollo/demo.
+# ============================================================
+spring:
+  config:
+    activate:
+      on-profile: local-stub
+  datasource:
+    url: jdbc:h2:mem:ensambledb;MODE=Oracle;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+
+ensamble:
+  adapter:
+    modo: stub
+
+---
+# ============================================================
+# Perfil: oracle (cuando se confirme versión/instancia real)
+# ============================================================
+# ⚠ TODO: una vez confirmada la versión de Oracle, fijar aquí
+# el dialect correcto de Hibernate. Hibernate 6+ generalmente
+# autodetecta la versión vía JDBC metadata, por lo que NO se
+# fija un dialect explícito salvo que se confirme necesario.
+spring:
+  config:
+    activate:
+      on-profile: oracle
+  datasource:
+    url: ${DB_URL}              # obligatorio en este perfil, sin default
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: oracle.jdbc.OracleDriver
+
+---
+# ============================================================
+# Perfil: solutionone-real (cuando se reciban credenciales)
+# ============================================================
+spring:
+  config:
+    activate:
+      on-profile: solutionone-real
+
+ensamble:
+  adapter:
+    modo: real
+    solutionone:
+      usuario: ${SOLUTIONONE_USUARIO}    # obligatorio, sin default
+      password: ${SOLUTIONONE_PASSWORD}  # obligatorio, sin default

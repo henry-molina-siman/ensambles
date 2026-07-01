@@ -4,6 +4,10 @@ target/
 !**/src/main/**/target/
 !**/src/test/**/target/
 
+### Módulo de Integración de Servicios de Ensamble ###
+# Salida del adapter en modo stub (ensamble.adapter.stub.directorio-salida)
+stub-output/
+
 ### STS ###
 .apt_generated
 .classpath

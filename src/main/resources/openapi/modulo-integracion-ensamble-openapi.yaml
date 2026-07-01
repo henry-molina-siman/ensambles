@@ -1,0 +1,607 @@
+openapi: 3.0.3
+info:
+  title: Módulo de Integración de Servicios de Ensamble
+  description: >
+    API de entrada del Módulo de Integración (capa anti-corrupción) entre los orígenes
+    de Siman (Infor WMS, App de Guías Manuales) y el partner de servicios de ensamble
+    (hoy: UnoGroup / Solution One).
+
+    Principio de diseño: el contrato se expresa en lenguaje de Siman (campos nativos de
+    WMS y App de Guías). La traducción al formato del partner ocurre internamente en el
+    adapter, de forma que un cambio de partner no afecte este contrato.
+
+    Patrón: cada creación/actualización responde 202 Accepted de inmediato; el
+    procesamiento (traducción, subida al partner, reintentos) ocurre de forma
+    asíncrona en un worker interno.
+  version: "1.0.0-borrador"
+  contact:
+    name: Equipo de Tecnología e Innovación - Siman
+
+servers:
+  - url: https://api.siman.com/ensamble/v1
+    description: Borrador — URL definitiva pendiente de confirmar
+
+tags:
+  - name: WMS - ASSE
+    description: Armado en domicilio del cliente, originado en Infor WMS
+  - name: WMS - ENSA
+    description: Armado en Centro de Distribución, originado en Infor WMS
+  - name: Guías - CARM
+    description: Armado en domicilio, originado en guía manual (Retiro y Entrega)
+  - name: Guías - TARM
+    description: Armado en tienda, originado en formulario nuevo
+  - name: Guías - DARM
+    description: Desarmado en tienda, originado en formulario nuevo
+  - name: Trazabilidad
+    description: Consulta de estado interno de solicitudes
+
+paths:
+  # ============================================================
+  # WMS - ASSE (armado en domicilio, origen WMS)
+  # ============================================================
+  /wms/asse:
+    post:
+      tags: [WMS - ASSE]
+      summary: Crear solicitud de armado en domicilio (ASSE) desde WMS
+      description: >
+        Disparado por el evento "Orden Created" de Infor WMS cuando detecta
+        un ítem con ext_udf_str10 = ASSE.
+      operationId: crearSolicitudWmsAsse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitudArmadoDomicilioCreate'
+            example:
+              externorderkey: "9013059587"
+              referencenum: "90125424182"
+              sku: "104929691"
+              bcompany: "Víctor Camilo Robleto"
+              cphone1: "+50362333852"
+              cemail2: "vcao@gmail.com"
+              extUdfStr8: false
+              caddress1: "Ciudad Real Tenerife 100"
+              ccity: "San Sebastián Salitrillo"
+              cstate: "Santa Ana"
+              extUdfStr1: 13.9677874
+              extUdfStr2: -89.6334028
+              extUdfStr4: "Samsung"
+              extUdfStr3: "TV"
+              skuDescripcion: "Mueble de madera n°5"
+              originalqty: 1
+              adddate: "2026-04-10T05:00:00.000Z"
+              deliverydate: "2026-04-12T08:00:00.000Z"
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '409':
+          $ref: '#/components/responses/ConflictoIdempotencia'
+
+  /wms/asse/{externorderkey}:
+    patch:
+      tags: [WMS - ASSE]
+      summary: Actualizar estado de solicitud(es) ASSE
+      description: >
+        Disparado por despacho (evento UP06) o por confirmación de entrega
+        (notificación de Beetrack a WMS). Si no se especifica sku, aplica
+        fan-out a todos los skus registrados bajo este externorderkey.
+      operationId: actualizarSolicitudWmsAsse
+      parameters:
+        - $ref: '#/components/parameters/ExternorderkeyPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActualizacionTracking'
+            example:
+              sku: "104929691"
+              estado: despachada
+              fechaReal: "2026-04-11T08:00:00.000Z"
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '404':
+          $ref: '#/components/responses/OrdenNoEncontrada'
+        '409':
+          $ref: '#/components/responses/TransicionInvalida'
+
+  # ============================================================
+  # WMS - ENSA (armado en Centro de Distribución, origen WMS)
+  # ============================================================
+  /wms/ensa:
+    post:
+      tags: [WMS - ENSA]
+      summary: Crear solicitud de armado en Centro de Distribución (ENSA) desde WMS
+      description: >
+        Disparado por el evento "Orden Created" de Infor WMS cuando detecta
+        un ítem con ext_udf_str10 = ENSA.
+      operationId: crearSolicitudWmsEnsa
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitudArmadoCDCreate'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '409':
+          $ref: '#/components/responses/ConflictoIdempotencia'
+
+  /wms/ensa/{externorderkey}:
+    patch:
+      tags: [WMS - ENSA]
+      summary: Actualizar estado de solicitud(es) ENSA
+      description: >
+        Disparado por Pack Completado (evento UP05). No interviene Beetrack
+        en este flujo — el armado ocurre antes de despacho.
+      operationId: actualizarSolicitudWmsEnsa
+      parameters:
+        - $ref: '#/components/parameters/ExternorderkeyPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActualizacionTracking'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '404':
+          $ref: '#/components/responses/OrdenNoEncontrada'
+        '409':
+          $ref: '#/components/responses/TransicionInvalida'
+
+  # ============================================================
+  # Guías - CARM (armado en domicilio, origen guía manual)
+  # ============================================================
+  /guias/carm:
+    post:
+      tags: [Guías - CARM]
+      summary: Crear solicitud de armado en domicilio (CARM) desde guía manual
+      description: >
+        Disparado cuando el operador marca "¿requiere ensamble?" = Sí en la
+        guía de Retiro y Entrega. Se asume siempre tipo armado/domicilio.
+        Se genera una solicitud por cada ítem de la guía.
+      operationId: crearSolicitudGuiasCarm
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitudArmadoDomicilioCreate'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '409':
+          $ref: '#/components/responses/ConflictoIdempotencia'
+
+  /guias/carm/{externorderkey}:
+    patch:
+      tags: [Guías - CARM]
+      summary: Actualizar estado de solicitud(es) CARM
+      description: Disparado por confirmación de guía entregada (Beetrack).
+      operationId: actualizarSolicitudGuiasCarm
+      parameters:
+        - $ref: '#/components/parameters/ExternorderkeyPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActualizacionTracking'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '404':
+          $ref: '#/components/responses/OrdenNoEncontrada'
+        '409':
+          $ref: '#/components/responses/TransicionInvalida'
+
+  # ============================================================
+  # Guías - TARM (armado en tienda, formulario nuevo)
+  # ============================================================
+  /guias/tarm:
+    post:
+      tags: [Guías - TARM]
+      summary: Crear solicitud de armado en tienda (TARM) desde formulario nuevo
+      description: >
+        Origen pedido tipo 63. Servicio ejecutado dentro de la misma tienda,
+        sin intervención de Beetrack.
+      operationId: crearSolicitudGuiasTarm
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitudArmadoTiendaCreate'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '409':
+          $ref: '#/components/responses/ConflictoIdempotencia'
+
+  /guias/tarm/{externorderkey}:
+    patch:
+      tags: [Guías - TARM]
+      summary: Actualizar estado de solicitud(es) TARM
+      description: >
+        ⚠ Pendiente: el contrato del partner (Solution One) no define un
+        tracking_status semánticamente válido para cierre de un servicio en
+        tienda sin Beetrack. A confirmar con UnoGroup antes de finalizar.
+      operationId: actualizarSolicitudGuiasTarm
+      parameters:
+        - $ref: '#/components/parameters/ExternorderkeyPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActualizacionTracking'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '404':
+          $ref: '#/components/responses/OrdenNoEncontrada'
+        '409':
+          $ref: '#/components/responses/TransicionInvalida'
+
+  # ============================================================
+  # Guías - DARM (desarmado en tienda, formulario nuevo)
+  # ============================================================
+  /guias/darm:
+    post:
+      tags: [Guías - DARM]
+      summary: Crear solicitud de desarmado en tienda (DARM) desde formulario nuevo
+      description: >
+        Primer momento del flujo de 3 pasos (Desarmado → Retiro/Entrega → Armado).
+        Incluye vínculo a la guía de retiro/entrega relacionada.
+      operationId: crearSolicitudGuiasDarm
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SolicitudDesarmadoTiendaCreate'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '409':
+          $ref: '#/components/responses/ConflictoIdempotencia'
+
+  /guias/darm/{externorderkey}:
+    patch:
+      tags: [Guías - DARM]
+      summary: Actualizar estado de solicitud(es) DARM
+      description: >
+        ⚠ Mismo pendiente que TARM: tracking_status de cierre sin Beetrack
+        no está definido en el contrato del partner.
+      operationId: actualizarSolicitudGuiasDarm
+      parameters:
+        - $ref: '#/components/parameters/ExternorderkeyPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActualizacionTracking'
+      responses:
+        '202':
+          $ref: '#/components/responses/Aceptada'
+        '400':
+          $ref: '#/components/responses/SolicitudInvalida'
+        '404':
+          $ref: '#/components/responses/OrdenNoEncontrada'
+        '409':
+          $ref: '#/components/responses/TransicionInvalida'
+
+  # ============================================================
+  # Trazabilidad
+  # ============================================================
+  /solicitudes/{externorderkey}:
+    get:
+      tags: [Trazabilidad]
+      summary: Consultar estado interno de todas las sub-órdenes de un pedido
+      operationId: consultarSolicitudes
+      parameters:
+        - $ref: '#/components/parameters/ExternorderkeyPath'
+      responses:
+        '200':
+          description: Estado actual de todas las sub-órdenes (por sku) bajo este externorderkey
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EstadoSolicitudes'
+        '404':
+          $ref: '#/components/responses/OrdenNoEncontrada'
+
+components:
+  parameters:
+    ExternorderkeyPath:
+      name: externorderkey
+      in: path
+      required: true
+      description: ID de orden en el sistema de origen (Siman) — campo nativo de Infor WMS
+      schema:
+        type: string
+        maxLength: 32
+        example: "9013059587"
+
+  responses:
+    Aceptada:
+      description: >
+        Solicitud aceptada para procesamiento asíncrono. No implica que el
+        partner (UnoGroup) ya la haya recibido o validado — ver sección de
+        confirmación de aceptación/rechazo en el documento de diseño.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RespuestaAceptada'
+    SolicitudInvalida:
+      description: La solicitud no cumple las validaciones del contrato (campos faltantes, formato inválido)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    OrdenNoEncontrada:
+      description: >
+        No existe ninguna sub-orden registrada bajo este externorderkey (y/o sku).
+        Puede ser una condición de carrera transitoria (create aún no procesado
+        por el worker) — el cliente debería reintentar antes de asumir error real.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ConflictoIdempotencia:
+      description: >
+        Ya existe una sub-orden con este externorderkey + sku. La solicitud se
+        considera duplicada y no se vuelve a crear (idempotencia de creación).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RespuestaAceptada'
+    TransicionInvalida:
+      description: >
+        El estado solicitado no es una transición válida desde el estado
+        actual de la sub-orden (ej. retroceder de "entregada" a "despachada").
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    # ---- Bases comunes ----
+    DatosCliente:
+      type: object
+      required: [bcompany, cphone1, cemail2]
+      properties:
+        bcompany:
+          type: string
+          maxLength: 50
+          description: Nombre del cliente (campo nativo WMS)
+        cphone1:
+          type: string
+          maxLength: 19
+          description: Teléfono del cliente
+        cemail2:
+          type: string
+          maxLength: 100
+          format: email
+        extUdfStr8:
+          type: boolean
+          description: Indicador de cliente VIP
+
+    DatosUbicacion:
+      type: object
+      required: [caddress1, ccity, cstate]
+      properties:
+        caddress1:
+          type: string
+          maxLength: 250
+          description: Dirección concatenada
+        ccity:
+          type: string
+          maxLength: 50
+        cstate:
+          type: string
+          maxLength: 50
+          description: Departamento/Estado
+        extUdfStr1:
+          type: number
+          format: float
+          description: Latitud
+        extUdfStr2:
+          type: number
+          format: float
+          description: Longitud
+
+    DatosProducto:
+      type: object
+      required: [sku, skuDescripcion, originalqty]
+      properties:
+        sku:
+          type: string
+          maxLength: 50
+        extUdfStr4:
+          type: string
+          maxLength: 50
+          description: Marca
+        extUdfStr3:
+          type: string
+          maxLength: 50
+          description: Categoría
+        skuDescripcion:
+          type: string
+          maxLength: 50
+        originalqty:
+          type: integer
+          minimum: 1
+
+    # ---- Payloads de creación por flujo ----
+    SolicitudArmadoDomicilioCreate:
+      description: Payload común a ASSE (origen WMS) y CARM (origen guía manual)
+      allOf:
+        - type: object
+          required: [externorderkey, adddate, deliverydate]
+          properties:
+            externorderkey:
+              type: string
+              maxLength: 32
+              description: ID de orden en sistema de origen (Siman)
+            referencenum:
+              type: string
+              maxLength: 32
+              description: Número de factura del cliente
+            adddate:
+              type: string
+              format: date-time
+              description: Fecha de ingreso en el sistema de origen
+            deliverydate:
+              type: string
+              format: date-time
+              description: Fecha estimada de entrega
+        - $ref: '#/components/schemas/DatosCliente'
+        - $ref: '#/components/schemas/DatosUbicacion'
+        - $ref: '#/components/schemas/DatosProducto'
+
+    SolicitudArmadoCDCreate:
+      description: Payload para ENSA — sin datos de cliente/ubicación (servicio en CD, no en domicilio)
+      allOf:
+        - type: object
+          required: [externorderkey, adddate, whseid]
+          properties:
+            externorderkey:
+              type: string
+              maxLength: 32
+            adddate:
+              type: string
+              format: date-time
+            whseid:
+              type: string
+              description: Identificador de bodega/CD, usado como referencia de ubicación de servicio
+        - $ref: '#/components/schemas/DatosProducto'
+
+    SolicitudArmadoTiendaCreate:
+      description: Payload para TARM — servicio en tienda, sin Beetrack
+      allOf:
+        - type: object
+          required: [externorderkey, tiendaSolicitante, departamentoSolicitante]
+          properties:
+            externorderkey:
+              type: string
+              maxLength: 32
+              description: "Para TARM: identificador del formulario / pedido tipo 63"
+            tiendaSolicitante:
+              type: string
+              description: Código de tienda donde se ejecuta el servicio
+            departamentoSolicitante:
+              type: string
+        - $ref: '#/components/schemas/DatosProducto'
+
+    SolicitudDesarmadoTiendaCreate:
+      description: Payload para DARM — primer momento del flujo de 3 pasos
+      allOf:
+        - type: object
+          required: [externorderkey, tiendaSolicitante, guiaRelacionada]
+          properties:
+            externorderkey:
+              type: string
+              maxLength: 32
+            tiendaSolicitante:
+              type: string
+            guiaRelacionada:
+              type: string
+              description: >
+                Vínculo a la futura guía de retiro/entrega (momento 2 del flujo).
+                ⚠ Pendiente confirmar si este vínculo también debe enviarse al partner.
+        - $ref: '#/components/schemas/DatosProducto'
+
+    # ---- Actualización (genérica entre flujos) ----
+    ActualizacionTracking:
+      type: object
+      required: [estado]
+      properties:
+        sku:
+          type: string
+          maxLength: 50
+          description: >
+            Opcional. Si se omite, la actualización aplica a todos los skus
+            registrados bajo este externorderkey (fan-out).
+        estado:
+          type: string
+          enum: [creada, alistada, despachada, entregada, retornada]
+          description: >
+            ⚠ "retornada" sin flujo de negocio definido — fuera de alcance Fase 1.
+        fechaReal:
+          type: string
+          format: date-time
+          description: Fecha real del evento (despacho o entrega), si aplica
+
+    # ---- Respuestas ----
+    RespuestaAceptada:
+      type: object
+      properties:
+        externorderkey:
+          type: string
+        sku:
+          type: string
+        estadoInterno:
+          type: string
+          enum: [RECIBIDA, EN_PROCESO, ENVIADA_PARTNER, ACEPTADA_PARTNER, RECHAZADA_PARTNER]
+          description: >
+            Estado interno del módulo, no confundir con tracking_status del
+            partner. ACEPTADA_PARTNER / RECHAZADA_PARTNER dependen del
+            mecanismo de confirmación aún no definido con UnoGroup.
+
+    EstadoSolicitudes:
+      type: object
+      properties:
+        externorderkey:
+          type: string
+        subOrdenes:
+          type: array
+          items:
+            type: object
+            properties:
+              sku:
+                type: string
+              flujo:
+                type: string
+                enum: [ASSE, ENSA, CARM, TARM, DARM]
+              estadoInterno:
+                type: string
+                enum: [RECIBIDA, EN_PROCESO, ENVIADA_PARTNER, ACEPTADA_PARTNER, RECHAZADA_PARTNER]
+              trackingStatus:
+                type: string
+                enum: [creada, alistada, despachada, entregada, retornada]
+              ultimaActualizacion:
+                type: string
+                format: date-time
+
+    Error:
+      type: object
+      properties:
+        codigo:
+          type: string
+        mensaje:
+          type: string
