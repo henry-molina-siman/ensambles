@@ -260,8 +260,8 @@ com.siman.ensamble
 
 ```java
 public interface PartnerEnsambleAdapter {
-    ResultadoEnvio crear(SolicitudEnsamble solicitud);
-    ResultadoEnvio actualizar(SolicitudEnsamble solicitud);
+  ResultadoEnvio crear(SolicitudEnsamble solicitud);
+  ResultadoEnvio actualizar(SolicitudEnsamble solicitud);
 }
 ```
 
@@ -279,10 +279,10 @@ public interface PartnerEnsambleAdapter {
 ### 2.2 Service
 
 - Dueño de las reglas que ya acordamos en el diseño conceptual:
-    - **Idempotencia de creación**: `externorderkey + sku` único — captura `DataIntegrityViolationException` de la constraint `UQ_SOLICITUD_EXTKEY_SKU` y la traduce a `409`.
-    - **Fan-out de actualización**: si el request no trae `sku`, busca todas las sub-órdenes bajo ese `externorderkey` y aplica el cambio a cada una.
-    - **Validación de transición de estado**: rechaza retrocesos no válidos (ej. `entregada → despachada`).
-    - **Manejo de update huérfano**: si no existe ninguna sub-orden para el `externorderkey`, no asume error inmediato — aplica la ventana de tolerancia para condición de carrera (creación aún no procesada) antes de marcar anomalía.
+  - **Idempotencia de creación**: `externorderkey + sku` único — captura `DataIntegrityViolationException` de la constraint `UQ_SOLICITUD_EXTKEY_SKU` y la traduce a `409`.
+  - **Fan-out de actualización**: si el request no trae `sku`, busca todas las sub-órdenes bajo ese `externorderkey` y aplica el cambio a cada una.
+  - **Validación de transición de estado**: rechaza retrocesos no válidos (ej. `entregada → despachada`).
+  - **Manejo de update huérfano**: si no existe ninguna sub-orden para el `externorderkey`, no asume error inmediato — aplica la ventana de tolerancia para condición de carrera (creación aún no procesada) antes de marcar anomalía.
 - Invoca `PartnerEnsambleAdapter` (vía la interfaz) para enviar la solicitud — no construye JSON de Solution One directamente.
 - Registra en `SolicitudHistorial` cada transición relevante (auditoría).
 
@@ -297,9 +297,9 @@ public interface PartnerEnsambleAdapter {
 ### 2.4 Repository
 
 - Spring Data JPA estándar sobre las 3 entidades. Consultas derivadas para los casos ya identificados:
-    - `findByExternorderkeyAndSku(...)` — verificación de idempotencia / update puntual.
-    - `findByExternorderkey(...)` — fan-out.
-    - `findByEstadoInternoAndProximoIntentoLessThanEqual(...)` (vía `SolicitudReintento`) — candidatos a reintento para el job programado.
+  - `findByExternorderkeyAndSku(...)` — verificación de idempotencia / update puntual.
+  - `findByExternorderkey(...)` — fan-out.
+  - `findByEstadoInternoAndProximoIntentoLessThanEqual(...)` (vía `SolicitudReintento`) — candidatos a reintento para el job programado.
 
 ### 2.5 Domain (entidades JPA)
 
@@ -402,7 +402,7 @@ SLF4J + Lombok `@Slf4j`. Una decisión de diseño explícita, dado que los paylo
 
 ---
 
-## 6. Especificación OpenAPI
+## 6. Especificación OpenAPI y sincronía con el código
 
 El contrato de la API de entrada (Controller) está definido formalmente en:
 
@@ -424,33 +424,56 @@ Resumen de los 11 endpoints que ese archivo define (fuente de verdad; no se dupl
 | PATCH | `/guias/darm/{externorderkey}` | Actualizar DARM ⚠ mismo pendiente que TARM |
 | GET | `/solicitudes/{externorderkey}` | Trazabilidad — estado interno de sub-órdenes |
 
-Este YAML es la entrada directa para `openapi-generator-maven-plugin` (generador `spring`), que produce las interfaces de controller (`AsseApi`, `EnsaApi`, etc.) y los DTOs base — la implementación (Service, Adapter, Repository, Domain) se construye sobre esas interfaces generadas, sin reescribir el contrato a mano.
+### 6.1 Estrategia: scaffold inicial + ownership del desarrollador
 
-Configuración sugerida del plugin (`pom.xml`):
+El proyecto usa un enfoque **"generate once, own forever"** — intermedio entre generación automática continua y escritura puramente manual:
 
-```xml
-<plugin>
-    <groupId>org.openapitools</groupId>
-    <artifactId>openapi-generator-maven-plugin</artifactId>
-    <executions>
-        <execution>
-            <goals><goal>generate</goal></goals>
-            <configuration>
-                <inputSpec>${project.basedir}/src/main/resources/openapi/modulo-integracion-ensamble-openapi.yaml</inputSpec>
-                <generatorName>spring</generatorName>
-                <configOptions>
-                    <interfaceOnly>true</interfaceOnly>
-                    <useSpringBoot3>true</useSpringBoot3>
-                    <useTags>true</useTags>
-                    <skipDefaultInterface>false</skipDefaultInterface>
-                </configOptions>
-            </configuration>
-        </execution>
-    </executions>
-</plugin>
+**Paso 1 — Scaffold inicial (una sola vez):**
+
+Correr el generador para producir el esqueleto de interfaces y DTOs como punto de partida:
+
+```bash
+mvn openapi-generator:generate \
+  -Dopenapi.generator.maven.plugin.inputSpec=src/main/resources/openapi/modulo-integracion-ensamble-openapi.yaml \
+  -Dopenapi.generator.maven.plugin.generatorName=spring \
+  -Dopenapi.generator.maven.plugin.configOptions.interfaceOnly=true \
+  -Dopenapi.generator.maven.plugin.configOptions.useSpringBoot3=true \
+  -Dopenapi.generator.maven.plugin.configOptions.useTags=true
 ```
 
-`<interfaceOnly>true</interfaceOnly>` es la opción clave: genera solo las interfaces de controller y los DTOs, dejando que el equipo implemente las clases `@RestController` concretas (`AsseController implements AsseApi`) — coherente con desarrollo dirigido por especificación: el contrato manda, la implementación se ajusta a él, no al revés.
+**Paso 2 — Tomar ownership:**
+
+Copiar los archivos generados de `target/generated-sources/openapi/` a `src/main/java/com/siman/ensamble/` y commitearlos al repositorio. Desde ese momento son **código del proyecto**, no código generado — el desarrollador puede editarlos, refactorizarlos y darles mantenimiento como cualquier otra clase.
+
+**Paso 3 — Desactivar la generación automática en el build:**
+
+El plugin de Maven se configura o se elimina para no correr en cada `mvn compile`, evitando sobreescribir cambios manuales.
+
+**Paso 4 — Sincronía posterior asistida por IA:**
+
+Cuando el contrato cambia (se edita el YAML), el flujo es:
+
+```
+1. Editar el YAML primero  →  diseño antes que código
+2. Pedir a Claude Code que identifique qué DTOs/interfaces cambian
+3. Claude Code actualiza las clases afectadas
+4. El compilador detecta si algo rompió en Service/Controller (breakage intencional y útil)
+5. El desarrollador revisa y aprueba
+```
+
+Este flujo preserva los dos beneficios clave: el YAML sigue siendo la fuente de diseño, y el código generado puede ser personalizado sin miedo a que un build lo sobreescriba.
+
+### 6.2 Por qué este enfoque y no generación automática continua
+
+| | Generación automática continua | Scaffold + AI-assisted |
+|---|---|---|
+| Sincronía YAML↔código | Garantizada en cada build | Por disciplina, asistida por IA |
+| Personalización del código | No — el generador sobreescribe | Sí — total |
+| Complejidad del build | Mayor | Menor |
+| Control del desarrollador | Bajo | Alto |
+| Adecuado para equipos pequeños con criterio técnico | No ideal | Sí |
+
+La elección es coherente con el modo de trabajo del equipo (AI-assisted development, no vibe coding): el desarrollador mantiene criterio sobre cada cambio, y Claude Code actúa como asistente que acelera la detección de divergencias y la actualización del código afectado.
 
 ---
 
@@ -458,36 +481,36 @@ Configuración sugerida del plugin (`pom.xml`):
 
 ```xml
 <dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-web</artifactId>
+  <groupId>org.springframework.boot</groupId>
+  <artifactId>spring-boot-starter-web</artifactId>
 </dependency>
 <dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-data-jpa</artifactId>
+<groupId>org.springframework.boot</groupId>
+<artifactId>spring-boot-starter-data-jpa</artifactId>
 </dependency>
 <dependency>
-    <groupId>org.springframework.boot</groupId>
-    <artifactId>spring-boot-starter-validation</artifactId>
+<groupId>org.springframework.boot</groupId>
+<artifactId>spring-boot-starter-validation</artifactId>
 </dependency>
 <dependency>
-    <groupId>com.oracle.database.jdbc</groupId>
-    <artifactId>ojdbc11</artifactId>
-    <!-- versión a confirmar junto con la versión de Oracle del servidor -->
+<groupId>com.oracle.database.jdbc</groupId>
+<artifactId>ojdbc11</artifactId>
+<!-- versión a confirmar junto con la versión de Oracle del servidor -->
 </dependency>
 <dependency>
-    <groupId>com.h2database</groupId>
-    <artifactId>h2</artifactId>
-    <scope>runtime</scope>
-    <!-- perfil local-stub únicamente -->
+<groupId>com.h2database</groupId>
+<artifactId>h2</artifactId>
+<scope>runtime</scope>
+<!-- perfil local-stub únicamente -->
 </dependency>
 <dependency>
-    <groupId>org.projectlombok</groupId>
-    <artifactId>lombok</artifactId>
-    <optional>true</optional>
+<groupId>org.projectlombok</groupId>
+<artifactId>lombok</artifactId>
+<optional>true</optional>
 </dependency>
 <dependency>
-    <groupId>org.mapstruct</groupId>
-    <artifactId>mapstruct</artifactId>
+<groupId>org.mapstruct</groupId>
+<artifactId>mapstruct</artifactId>
 </dependency>
 ```
 
@@ -1140,49 +1163,49 @@ components:
 -- no necesita identidad propia, solo agrupa).
 -- ----------------------------------------------------------
 CREATE TABLE SOLICITUD_ENSAMBLE (
-    ID                  NUMBER(19)      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    EXTERNORDERKEY      VARCHAR2(32)    NOT NULL,
-    SKU                 VARCHAR2(50)    NOT NULL,
-    FLUJO               VARCHAR2(10)    NOT NULL,
-    -- Estado interno del módulo (no confundir con TRACKING_STATUS del partner)
-    ESTADO_INTERNO      VARCHAR2(20)    DEFAULT 'RECIBIDA' NOT NULL,
-    -- Estado de negocio, espejo del enum del contrato del partner
-    TRACKING_STATUS     VARCHAR2(15)    DEFAULT 'creada' NOT NULL,
-    -- Payload tal como llegó del origen (auditoría / replay), en lenguaje Siman
-    PAYLOAD_ORIGEN      CLOB            NOT NULL,
-    -- Último payload generado en formato del partner (lo que se subió o se subiría)
-    PAYLOAD_PARTNER     CLOB,
-    -- Nombre del archivo generado para el partner (ver convención en sección de archivos)
-    NOMBRE_ARCHIVO      VARCHAR2(120),
-    FECHA_CREACION      TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
-    FECHA_ACTUALIZACION TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
-    -- Fechas de negocio (espejo de tracking_order_time / dispatch / delivery del contrato)
-    FECHA_ORDEN         TIMESTAMP WITH TIME ZONE,
-    FECHA_DESPACHO_PLAN TIMESTAMP WITH TIME ZONE,
-    FECHA_ENTREGA_PLAN  TIMESTAMP WITH TIME ZONE,
-    FECHA_DESPACHO_REAL TIMESTAMP WITH TIME ZONE,
-    FECHA_ENTREGA_REAL  TIMESTAMP WITH TIME ZONE,
+                                  ID                  NUMBER(19)      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                                  EXTERNORDERKEY      VARCHAR2(32)    NOT NULL,
+                                  SKU                 VARCHAR2(50)    NOT NULL,
+                                  FLUJO               VARCHAR2(10)    NOT NULL,
+  -- Estado interno del módulo (no confundir con TRACKING_STATUS del partner)
+                                  ESTADO_INTERNO      VARCHAR2(20)    DEFAULT 'RECIBIDA' NOT NULL,
+  -- Estado de negocio, espejo del enum del contrato del partner
+                                  TRACKING_STATUS     VARCHAR2(15)    DEFAULT 'creada' NOT NULL,
+  -- Payload tal como llegó del origen (auditoría / replay), en lenguaje Siman
+                                  PAYLOAD_ORIGEN      CLOB            NOT NULL,
+  -- Último payload generado en formato del partner (lo que se subió o se subiría)
+                                  PAYLOAD_PARTNER     CLOB,
+  -- Nombre del archivo generado para el partner (ver convención en sección de archivos)
+                                  NOMBRE_ARCHIVO      VARCHAR2(120),
+                                  FECHA_CREACION      TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+                                  FECHA_ACTUALIZACION TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+  -- Fechas de negocio (espejo de tracking_order_time / dispatch / delivery del contrato)
+                                  FECHA_ORDEN         TIMESTAMP WITH TIME ZONE,
+                                  FECHA_DESPACHO_PLAN TIMESTAMP WITH TIME ZONE,
+                                  FECHA_ENTREGA_PLAN  TIMESTAMP WITH TIME ZONE,
+                                  FECHA_DESPACHO_REAL TIMESTAMP WITH TIME ZONE,
+                                  FECHA_ENTREGA_REAL  TIMESTAMP WITH TIME ZONE,
 
-    CONSTRAINT UQ_SOLICITUD_EXTKEY_SKU UNIQUE (EXTERNORDERKEY, SKU),
+                                  CONSTRAINT UQ_SOLICITUD_EXTKEY_SKU UNIQUE (EXTERNORDERKEY, SKU),
 
-    CONSTRAINT CK_SOLICITUD_FLUJO CHECK (FLUJO IN ('ASSE','ENSA','CARM','TARM','DARM')),
+                                  CONSTRAINT CK_SOLICITUD_FLUJO CHECK (FLUJO IN ('ASSE','ENSA','CARM','TARM','DARM')),
 
-    CONSTRAINT CK_SOLICITUD_ESTADO_INT CHECK (ESTADO_INTERNO IN (
-        'RECIBIDA', 'EN_PROCESO', 'ENVIADA_PARTNER',
-        'ACEPTADA_PARTNER', 'RECHAZADA_PARTNER'
-    )),
+                                  CONSTRAINT CK_SOLICITUD_ESTADO_INT CHECK (ESTADO_INTERNO IN (
+                                                                                               'RECIBIDA', 'EN_PROCESO', 'ENVIADA_PARTNER',
+                                                                                               'ACEPTADA_PARTNER', 'RECHAZADA_PARTNER'
+                                    )),
 
-    -- tracking_status del contrato de Solution One. 'retornada' se deja
-    -- en el enum por compatibilidad con el contrato, pero no hay flujo
-    -- de negocio que lo dispare en Fase 1 (cancelación/reprogramación
-    -- fuera de alcance).
-    CONSTRAINT CK_SOLICITUD_TRACKING CHECK (TRACKING_STATUS IN (
-        'creada', 'alistada', 'despachada', 'entregada', 'retornada'
-    )),
+  -- tracking_status del contrato de Solution One. 'retornada' se deja
+  -- en el enum por compatibilidad con el contrato, pero no hay flujo
+  -- de negocio que lo dispare en Fase 1 (cancelación/reprogramación
+  -- fuera de alcance).
+                                  CONSTRAINT CK_SOLICITUD_TRACKING CHECK (TRACKING_STATUS IN (
+                                                                                              'creada', 'alistada', 'despachada', 'entregada', 'retornada'
+                                    )),
 
-    -- Oracle 12c+: valida que las columnas CLOB contengan JSON bien formado
-    CONSTRAINT CK_PAYLOAD_ORIGEN_JSON  CHECK (PAYLOAD_ORIGEN IS JSON),
-    CONSTRAINT CK_PAYLOAD_PARTNER_JSON CHECK (PAYLOAD_PARTNER IS JSON)
+  -- Oracle 12c+: valida que las columnas CLOB contengan JSON bien formado
+                                  CONSTRAINT CK_PAYLOAD_ORIGEN_JSON  CHECK (PAYLOAD_ORIGEN IS JSON),
+                                  CONSTRAINT CK_PAYLOAD_PARTNER_JSON CHECK (PAYLOAD_PARTNER IS JSON)
 );
 
 COMMENT ON TABLE SOLICITUD_ENSAMBLE IS
@@ -1208,18 +1231,18 @@ CREATE INDEX IX_SOLICITUD_ESTADO ON SOLICITUD_ENSAMBLE (ESTADO_INTERNO);
 -- solo del estado actual.
 -- ----------------------------------------------------------
 CREATE TABLE SOLICITUD_HISTORIAL (
-    ID                  NUMBER(19)   GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    SOLICITUD_ID        NUMBER(19)   NOT NULL,
-    ESTADO_INTERNO_ANT  VARCHAR2(20),
-    ESTADO_INTERNO_NVO  VARCHAR2(20) NOT NULL,
-    TRACKING_STATUS_ANT VARCHAR2(15),
-    TRACKING_STATUS_NVO VARCHAR2(15),
-    EVENTO              VARCHAR2(50) NOT NULL,  -- ej: 'CREATE_RECIBIDO', 'UPDATE_DESPACHO', 'SUBIDA_OK', 'SUBIDA_ERROR_500'
-    DETALLE              VARCHAR2(500),
-    FECHA_EVENTO        TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+                                   ID                  NUMBER(19)   GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                                   SOLICITUD_ID        NUMBER(19)   NOT NULL,
+                                   ESTADO_INTERNO_ANT  VARCHAR2(20),
+                                   ESTADO_INTERNO_NVO  VARCHAR2(20) NOT NULL,
+                                   TRACKING_STATUS_ANT VARCHAR2(15),
+                                   TRACKING_STATUS_NVO VARCHAR2(15),
+                                   EVENTO              VARCHAR2(50) NOT NULL,  -- ej: 'CREATE_RECIBIDO', 'UPDATE_DESPACHO', 'SUBIDA_OK', 'SUBIDA_ERROR_500'
+                                   DETALLE              VARCHAR2(500),
+                                   FECHA_EVENTO        TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
 
-    CONSTRAINT FK_HISTORIAL_SOLICITUD FOREIGN KEY (SOLICITUD_ID)
-        REFERENCES SOLICITUD_ENSAMBLE (ID)
+                                   CONSTRAINT FK_HISTORIAL_SOLICITUD FOREIGN KEY (SOLICITUD_ID)
+                                     REFERENCES SOLICITUD_ENSAMBLE (ID)
 );
 
 CREATE INDEX IX_HISTORIAL_SOLICITUD ON SOLICITUD_HISTORIAL (SOLICITUD_ID);
@@ -1232,19 +1255,19 @@ CREATE INDEX IX_HISTORIAL_SOLICITUD ON SOLICITUD_HISTORIAL (SOLICITUD_ID);
 -- reintento automático para 400/403/413).
 -- ----------------------------------------------------------
 CREATE TABLE SOLICITUD_REINTENTO (
-    ID                  NUMBER(19)   GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    SOLICITUD_ID        NUMBER(19)   NOT NULL,
-    INTENTO_NUM         NUMBER(2)    DEFAULT 1 NOT NULL,
-    ULTIMO_CODIGO_HTTP  NUMBER(3),
-    ULTIMO_ERROR        VARCHAR2(500),
-    PROXIMO_INTENTO     TIMESTAMP WITH TIME ZONE,
-    AGOTADO             CHAR(1)      DEFAULT 'N' CHECK (AGOTADO IN ('S','N')),
-    FECHA_CREACION      TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+                                   ID                  NUMBER(19)   GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                                   SOLICITUD_ID        NUMBER(19)   NOT NULL,
+                                   INTENTO_NUM         NUMBER(2)    DEFAULT 1 NOT NULL,
+                                   ULTIMO_CODIGO_HTTP  NUMBER(3),
+                                   ULTIMO_ERROR        VARCHAR2(500),
+                                   PROXIMO_INTENTO     TIMESTAMP WITH TIME ZONE,
+                                   AGOTADO             CHAR(1)      DEFAULT 'N' CHECK (AGOTADO IN ('S','N')),
+                                   FECHA_CREACION      TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
 
-    CONSTRAINT FK_REINTENTO_SOLICITUD FOREIGN KEY (SOLICITUD_ID)
-        REFERENCES SOLICITUD_ENSAMBLE (ID),
+                                   CONSTRAINT FK_REINTENTO_SOLICITUD FOREIGN KEY (SOLICITUD_ID)
+                                     REFERENCES SOLICITUD_ENSAMBLE (ID),
 
-    CONSTRAINT CK_REINTENTO_MAX_INTENTOS CHECK (INTENTO_NUM <= 5)
+                                   CONSTRAINT CK_REINTENTO_MAX_INTENTOS CHECK (INTENTO_NUM <= 5)
 );
 
 COMMENT ON TABLE SOLICITUD_REINTENTO IS
@@ -1256,7 +1279,7 @@ COMMENT ON TABLE SOLICITUD_REINTENTO IS
 -- ----------------------------------------------------------
 CREATE OR REPLACE TRIGGER TRG_SOLICITUD_UPD
     BEFORE UPDATE ON SOLICITUD_ENSAMBLE
-    FOR EACH ROW
+                            FOR EACH ROW
 BEGIN
     :NEW.FECHA_ACTUALIZACION := SYSTIMESTAMP;
 END;
